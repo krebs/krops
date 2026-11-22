@@ -19,8 +19,8 @@
 - Populate runs shell code with `/bin/sh`.  If the target lacks commands
   populate runs there, `flock`, rsync, `patch`, Git, grep, sed, or
   findutils, populate warns, and gets them from the target's `<nixpkgs>`
-  with `nix-build`.
-  `pkgs.populate` puts util-linux and gnupatch in `PATH` as well.
+  with `nix-build`.  `pkgs.populate` puts util-linux, gnupatch, grep, and
+  sed in `PATH` as well.
 - `lib/with.nix` is krops' lib without nixpkgs' lib, which it takes from
   its caller, e.g. a flake's `nixpkgs.lib`.  `pkgs.krops`, `pkgs.populate`
   and krops' flake use the nixpkgs lib they get, instead of
