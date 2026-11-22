@@ -17,8 +17,9 @@
   of what got delivered.  The sentinel is a directory, which a sentinel
   file becomes, and the target needs `flock`.
 - Populate runs shell code with `/bin/sh`.  If the target lacks commands
-  populate runs there, `flock`, rsync, `patch`, Git, or findutils, populate
-  warns, and gets them from the target's `<nixpkgs>` with `nix-build`.
+  populate runs there, `flock`, rsync, `patch`, Git, grep, sed, or
+  findutils, populate warns, and gets them from the target's `<nixpkgs>`
+  with `nix-build`.
   `pkgs.populate` puts util-linux and gnupatch in `PATH` as well.
 - `lib/with.nix` is krops' lib without nixpkgs' lib, which it takes from
   its caller, e.g. a flake's `nixpkgs.lib`.  `pkgs.krops`, `pkgs.populate`

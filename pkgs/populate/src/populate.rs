@@ -21,7 +21,7 @@ fn tools(spec: &Spec) -> Vec<&'static str> {
         tools.extend(["rsync", "rsync"]);
     }
     if sources().any(|s| s.kind == "git") {
-        tools.extend(["git", "git"]);
+        tools.extend(["git", "git", "grep", "gnugrep", "sed", "gnused"]);
     }
     let patched = |s: &&Source| {
         s.settings
