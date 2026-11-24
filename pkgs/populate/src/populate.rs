@@ -489,7 +489,7 @@ struct Symlink;
 impl Kind for Symlink {
     fn deliver(&self, d: &Delivery) -> Result<Outcome> {
         let target = d.string("target")?;
-        let output = d.context.output(sh::SYMLINK, &[d.path, target])?;
+        let output = d.context.output(&sh::symlink(), &[d.path, target])?;
         Ok(Outcome::changed(output.contains("changed")).with("target", target))
     }
 }

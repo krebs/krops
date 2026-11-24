@@ -1096,6 +1096,28 @@ in
         }
       ];
     }))
+    # A symlink source where a directory is, e.g. a source that had another
+    # type: ln -f doesn't replace directories.
+    (s "symlink-replaces-directory" {
+      phases = [
+        {
+          sources.x.file = "/fixtures/alt";
+          check = ''
+            test -d "$T"/x || fail "x isn't a directory"
+          '';
+        }
+        {
+          sources = {
+            a.file = "/fixtures/alt";
+            x.symlink = "a";
+          };
+          check = ''
+            expect_eq x "$(readlink "$T"/x)" a
+            test -e "$T"/x/flake.nix || fail "flake.nix missing"
+          '';
+        }
+      ];
+    })
     (s "cycle" {
       phases = [{
         sources = {

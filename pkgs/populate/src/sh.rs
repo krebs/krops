@@ -343,14 +343,22 @@ fi
 }
 
 /// symlink PATH TARGET: makes PATH a symlink to TARGET, printing changed
-/// if it wasn't one.
-pub const SYMLINK: &str = r#"
+/// if it wasn't one.  What else is at PATH, e.g. the Git work tree of a
+/// source that had another type, gets removed first: ln -f replaces files
+/// and links, but not directories.
+pub fn symlink() -> String {
+    REMOVE_TREE.to_string()
+        + r#"
 old=$(readlink "$1") || old=
+if ! test -L "$1" && test -e "$1"; then
+  remove_tree "$1"
+fi
 ln -fnsT -- "$2" "$1"
 if test "$old" != "$2"; then
   echo changed
 fi
-"#;
+"#
+}
 
 /// Defines git_problems PATH, which prints why populate can't use the .git
 /// directory of the Git work tree at PATH, or nothing.  A .git directory
