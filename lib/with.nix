@@ -14,7 +14,8 @@ in
 rec {
 
   # What populate's Nix library defines.
-  inherit (populate.lib) evalSource flakeFollows hasGeneratedFlake derivesFlake;
+  inherit (populate.lib)
+    evalSource flakeFollows hasGeneratedFlake derivesFlake optionalSource;
 
   maybeHostName = default: let
     # We're parsing /etc/hostname here because reading

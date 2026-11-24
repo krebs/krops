@@ -345,7 +345,9 @@ that means.
 passes to populate.  [populate's
 README](pkgs/populate/README.md#source-types) describes the source types:
 `derivation`, `file`, `flake`, `flake-input`, `git`, `pass`, `passage`,
-`pipe`, and `symlink`.
+`pipe`, and `symlink`, and [how to write
+them](pkgs/populate/README.md#sources-in-nix), e.g. with
+`klib.optionalSource`, which leaves a source out unless a condition holds.
 
 
 ## Flake inputs from sources

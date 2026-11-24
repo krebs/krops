@@ -37,6 +37,9 @@
 - A `passage` source's `identities_file` defaults to
   `~/.passage/identities` when populate runs, instead of during
   evaluation.
+- `evalSource` leaves out a source whose type is set to null, e.g. with
+  the new `optionalSource`, which returns a type's settings if a condition
+  holds, and else null.
 
 ## 1.31.1
 

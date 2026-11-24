@@ -1,19 +1,29 @@
 { lib }: rec {
 
-  source = lib.types.submodule ({ config, name, ... }: {
+  # A source, of the one type that isn't null.  A source whose types are
+  # all null, at least one of them set to null rather than left unset, has
+  # the type null: evalSource leaves it out.
+  source = lib.types.submodule ({ config, name, options, ... }: {
     options = {
       type = let
         known-types = lib.attrNames source-types;
         type-candidates = lib.filter (k: config.${k} != null) known-types;
+        # Set to null, e.g. by optionalSource, rather than left unset, which
+        # leaves them at their default's priority.
+        nulled = lib.filter
+          (k: options.${k}.highestPrio < (lib.mkOptionDefault null).priority)
+          known-types;
       in lib.mkOption {
         default =
           if lib.length type-candidates == 1 then
             lib.head type-candidates
           else if type-candidates != [] then
             throw "populate: source ${name} has more than one type: ${lib.concatStringsSep ", " type-candidates}"
+          else if nulled != [] then
+            null
           else
-            throw "populate: source ${name} has no type; set one of ${lib.concatStringsSep ", " known-types}";
-        type = lib.types.enum known-types;
+            throw "populate: source ${name} has no type; set one of ${lib.concatStringsSep ", " known-types}, or set one to null to leave the source out";
+        type = lib.types.nullOr (lib.types.enum known-types);
       };
       derivation = lib.mkOption {
         apply = x:
