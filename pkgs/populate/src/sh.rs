@@ -547,7 +547,9 @@ deliver_git() {
   }
   if printf %s "$ref" | grep -Eqx '[0-9a-f]{4,40}'; then
     hash=$ref
-    if ! test "$(git log --format=%H -1)" = "$hash"; then
+    # Quietly, also in a repository without commits yet, e.g. a shallow
+    # one git init just made.
+    if ! test "$(git rev-parse --verify --quiet HEAD)" = "$hash"; then
       if test -n "$fetch_always"; then
         fetch_commit
       elif ! git log -1 "$hash" >/dev/null 2>&1; then
