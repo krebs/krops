@@ -515,7 +515,9 @@ deliver_git() {
   if ! test -e "$path"; then
     changed=1
     if test -n "$shallow"; then
-      git init "$path"
+      # With a name for the initial branch, so Git doesn't advise to choose
+      # one.
+      git -c init.defaultBranch=master init "$path"
     else
       git clone --recurse-submodules -- "$url" "$path"
     fi
