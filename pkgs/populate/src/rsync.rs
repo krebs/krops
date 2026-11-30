@@ -3,6 +3,7 @@
 use crate::run::{self, Context, Failure, Result};
 use crate::sh;
 use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -83,6 +84,70 @@ impl Config {
     }
 }
 
+/// What the deploying machine finds out about a transfer before it runs,
+/// see prepare.
+pub struct Prepared {
+    /// source_path as rsync gets it: a directory's with a trailing slash,
+    /// so rsync transfers its contents.
+    source: String,
+    /// Whether rsync needs --insecure-links, see insecure_links.
+    insecure_links: bool,
+    /// What rsync would transfer, if asked for, and populate can tell.
+    pub listing: Option<Listing>,
+}
+
+/// Checks the .rsync-filter files that apply to source_path, see
+/// insecure_links, and, if listing, lists what rsync would transfer of it:
+/// with find, if nothing excludes or filters anything, else with rsync
+/// --list-only, which the check uses itself, if it runs rsync.  Not when
+/// rsync needs --insecure-links, nor for what isn't a directory.
+pub fn prepare(config: &Config, source_path: &str, listing: bool) -> Result<Prepared> {
+    let directory = Path::new(source_path).is_dir();
+    let mut source = source_path.to_string();
+    if directory {
+        source.push('/');
+    }
+    // Also with older versions of rsync, so a source that's missing, or
+    // that contains a directory find can't read, fails before rsync runs.
+    let filtered = config.filter_files && filtered(&source)?;
+    let (insecure_links, log) = if filtered {
+        insecure_links(config, &source)?
+    } else {
+        (false, None)
+    };
+    let listing = if !listing || !directory || insecure_links {
+        None
+    } else if let Some(log) = log {
+        listed(&log)
+    } else if !filtered && config.exclude.is_empty() && config.filters.is_empty() {
+        found_locally(&source)
+    } else {
+        list_only(config, &source)
+    };
+    Ok(Prepared {
+        source,
+        insecure_links,
+        listing,
+    })
+}
+
+/// What rsync --list-only prints for source, with the config's filters,
+/// in UTC, and paths as they are, or None if it fails.
+fn list_only(config: &Config, source: &str) -> Option<Listing> {
+    let output = Command::new("rsync")
+        .env("TZ", "UTC0")
+        .args(["-8", "--list-only"])
+        .args(config.filter_args())
+        .arg("-rlptD")
+        .arg(source)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    listed(&String::from_utf8_lossy(&output.stdout))
+}
+
 /// Transfers source_path, a directory's contents or a file, to path on the
 /// target, returning the paths, relative to path, of what that changed
 /// there.
@@ -92,16 +157,20 @@ pub fn transfer(
     source_path: &str,
     path: &str,
 ) -> Result<Vec<String>> {
+    let prepared = prepare(config, source_path, false)?;
+    transfer_prepared(context, config, &prepared, path)
+}
+
+/// Transfers what prepare prepared, like transfer.
+pub fn transfer_prepared(
+    context: &Context,
+    config: &Config,
+    prepared: &Prepared,
+    path: &str,
+) -> Result<Vec<String>> {
     context.run(&sh::break_hard_links(), &[path, &context.name(path)])?;
-    let mut source = source_path.to_string();
-    if Path::new(source_path).is_dir() {
-        source.push('/');
-    }
-    let insecure_links = if config.filter_files {
-        insecure_links(context, config, &source)?
-    } else {
-        false
-    };
+    let source = &prepared.source;
+    let insecure_links = prepared.insecure_links;
     let mut command = Command::new("rsync");
     if config.use_checksum {
         command.arg("--checksum");
@@ -135,7 +204,7 @@ pub fn transfer(
     if config.delete_excluded {
         command.arg("--delete-excluded");
     }
-    command.arg(&source).arg(context.rsync_destination(path));
+    command.arg(source).arg(context.rsync_destination(path));
     let mut changed = Vec::new();
     run::lines(&mut command, |line| {
         changed.extend(changed_path(line));
@@ -176,28 +245,25 @@ fn changed_path(line: &str) -> Option<String> {
 /// config's insecure_links decides: populate fails with an error if it's
 /// None, syncs without them if it's false, and makes rsync open them like
 /// the files it transfers with --insecure-links if it's true, both with a
-/// warning.  Returns whether rsync needs --insecure-links.
-fn insecure_links(context: &Context, config: &Config, source: &str) -> Result<bool> {
-    // Also with older versions of rsync, so a source that's missing, or
-    // that contains a directory find can't read, fails before rsync runs.
-    if !filtered(source)? {
-        return Ok(false);
-    }
+/// warning.  Returns whether rsync needs --insecure-links, and, if it
+/// asked rsync, what rsync --list-only printed: the listing of what it
+/// would transfer, see listed, in UTC, and its debugging lines.
+fn insecure_links(config: &Config, source: &str) -> Result<(bool, Option<String>)> {
     let version = rsync_version()?;
     if !version_at_least(&version, "3.5.0") {
-        return Ok(false);
+        return Ok((false, None));
     }
-    // A dry run of the same transfer, as far as filtering goes.
+    // Listing what the transfer would send, as far as filtering goes.
     let log = run::output(
         Command::new(run::SH)
+            .env("TZ", "UTC0")
             .arg("-c")
             .arg(r#"rsync "$@" 2>&1 || :"#)
             .arg("sh")
-            .args(["--dry-run", "--debug=FILTER2"])
+            .args(["-8", "--list-only", "--debug=FILTER2"])
             .args(config.filter_args())
             .arg("-rlptD")
-            .arg(source)
-            .arg(context.tmpdir.join("rsync-filter-check")),
+            .arg(source),
     )?;
     let mut parsed = false;
     let mut ignored = None;
@@ -227,7 +293,7 @@ fn insecure_links(context: &Context, config: &Config, source: &str) -> Result<bo
         );
     }
     let Some(ignored) = ignored else {
-        return Ok(false);
+        return Ok((false, Some(log)));
     };
     match config.insecure_links {
         None => Err(Failure::Message(format!(
@@ -237,13 +303,13 @@ fn insecure_links(context: &Context, config: &Config, source: &str) -> Result<bo
             eprintln!(
                 "warning: rsync {version} can't read {ignored}; it reads it with --insecure-links anyway, because insecureLinks is true."
             );
-            Ok(true)
+            Ok((true, Some(log)))
         }
         Some(false) => {
             eprintln!(
                 "warning: rsync {version} can't read {ignored}, so it syncs {source} without it, because insecureLinks is false."
             );
-            Ok(false)
+            Ok((false, Some(log)))
         }
     }
 }
@@ -345,9 +411,216 @@ fn unescape(escaped: &str) -> std::path::PathBuf {
     std::ffi::OsString::from_vec(out).into()
 }
 
+/// A listing of a directory: an entry for each thing in it, and for the
+/// directory itself, as ".", in a form that is the same for both sides of a
+/// transfer exactly if rsync's quick check finds nothing to do between them:
+/// the mode and the path, and, for files, also the size and the
+/// modification time in whole seconds, and, for symlinks, the target.
+/// rsync doesn't keep the times of directories and symlinks
+/// (--omit-dir-times, --omit-link-times), nor owners (-rlptD).
+pub type Listing = BTreeSet<String>;
+
+/// Whether populate can't compare an entry's path or link target: one that
+/// rsync --list-only escapes, with control characters, or that isn't
+/// UTF-8, which reading it as UTF-8 replaced.
+fn incomparable(text: &str) -> bool {
+    text.chars()
+        .any(|c| c.is_control() || c == '\u{fffd}' || c == '\\')
+}
+
+/// The canonical form of an entry that rsync --list-only, with -8 and in
+/// UTC, prints as MODE SIZE DATE TIME PATH, with " -> TARGET" for a
+/// symlink, or None if it's something else, or something populate doesn't
+/// compare: devices, FIFOs, sockets, and paths it can't compare.
+fn canonical_listed(line: &str) -> Option<String> {
+    let (mode, rest) = line.split_once(' ')?;
+    let (size, rest) = rest.trim_start().split_once(' ')?;
+    let (date, rest) = rest.split_once(' ')?;
+    let (time, path) = rest.split_once(' ')?;
+    if mode.len() != 10 || incomparable(path) {
+        return None;
+    }
+    match mode.as_bytes()[0] {
+        b'd' | b'l' => Some(format!("{mode} {path}")),
+        b'-' => Some(format!(
+            "{mode} {} {date} {time} {path}",
+            size.replace(',', "")
+        )),
+        _ => None,
+    }
+}
+
+/// The canonical form of an entry find prints in sh::LISTINGS: its mode,
+/// size, modification time in seconds since the epoch, path relative to
+/// where find started, empty for that, and symlink target, or None, like
+/// canonical_listed.
+fn canonical_found(mode: &str, size: &str, time: &str, path: &str, target: &str) -> Option<String> {
+    let path = if path.is_empty() { "." } else { path };
+    if mode.len() != 10 || incomparable(path) || incomparable(target) {
+        return None;
+    }
+    match mode.as_bytes()[0] {
+        b'd' => Some(format!("{mode} {path}")),
+        b'l' => Some(format!("{mode} {path} -> {target}")),
+        b'-' => {
+            let seconds: f64 = time.parse().ok()?;
+            if seconds < 0.0 {
+                return None;
+            }
+            // Like 2026/11/30 13:57:55, as rsync prints it.
+            let stamp = crate::record::timestamp(seconds as u64);
+            let (date, time) = stamp.trim_end_matches('Z').split_once('T')?;
+            Some(format!(
+                "{mode} {size} {} {time} {path}",
+                date.replace('-', "/")
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The listing in what rsync --list-only printed, skipping its debugging
+/// lines, which start with [, or None if a line is anything else, e.g. an
+/// error, or an entry populate doesn't compare.
+fn listed(output: &str) -> Option<Listing> {
+    output
+        .lines()
+        .filter(|line| !line.starts_with('['))
+        .map(canonical_listed)
+        .collect()
+}
+
+/// The listings of the paths in what sh::LISTINGS printed, by path: None
+/// for a path where find failed, or that has an entry populate doesn't
+/// compare.
+pub fn found(output: &str) -> BTreeMap<String, Option<Listing>> {
+    let mut listings = BTreeMap::new();
+    let mut fields = output.split('\0');
+    let mut current: Option<(String, Option<Listing>)> = None;
+    while let Some(field) = fields.next() {
+        match field {
+            "P" => {
+                current = fields
+                    .next()
+                    .map(|path| (path.to_string(), Some(Listing::new())))
+            }
+            "E" => {
+                let entry: Vec<&str> = fields.by_ref().take(5).collect();
+                if let Some((_, listing)) = &mut current {
+                    let canonical = match entry[..] {
+                        [mode, size, time, path, target] => {
+                            canonical_found(mode, size, time, path, target)
+                        }
+                        _ => None,
+                    };
+                    match (listing.as_mut(), canonical) {
+                        (Some(entries), Some(entry)) => {
+                            entries.insert(entry);
+                        }
+                        _ => *listing = None,
+                    }
+                }
+            }
+            "S" => {
+                let status = fields.next();
+                if let Some((path, listing)) = current.take() {
+                    let ok = status == Some("0");
+                    listings.insert(path, listing.filter(|_| ok));
+                }
+            }
+            _ => {}
+        }
+    }
+    listings
+}
+
+/// The listing of source on the deploying machine, with find, as
+/// sh::LISTINGS prints it for the target, or None.
+fn found_locally(source: &str) -> Option<Listing> {
+    let output = run::output(
+        Command::new(run::SH)
+            .arg("-c")
+            .arg(sh::LISTINGS)
+            .arg("sh")
+            .arg(source),
+    )
+    .ok()?;
+    found(&output).remove(source).flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // What rsync --list-only and find print for the same directory, with a
+    // directory, a file, and a symlink, as in the test of the listings.
+    const LISTED: &str = "\
+[sender] parse_filter_file(/src/.rsync-filter,c00,4)
+drwxr-xr-x          4,096 2026/11/30 17:52:48 .
+lrwxrwxrwx              6 2026/11/30 17:52:48 link -> a/keep
+drwxr-x---          4,096 2026/11/30 17:52:48 a
+-rw-r--r--          1,234 2026/11/30 17:52:48 a/keep
+";
+
+    fn found_output(path: &str, entries: &[[&str; 5]], status: &str) -> String {
+        let mut output = format!("P\0{path}\0");
+        for entry in entries {
+            output.push_str("E\0");
+            for field in entry {
+                output.push_str(field);
+                output.push('\0');
+            }
+        }
+        output + &format!("S\0{status}\0")
+    }
+
+    const FOUND: [[&str; 5]; 4] = [
+        ["drwxr-xr-x", "4096", "1796060000.1", "", ""],
+        ["lrwxrwxrwx", "6", "1796060001.2", "link", "a/keep"],
+        ["drwxr-x---", "4096", "1796060002.3", "a", ""],
+        ["-rw-r--r--", "1234", "1796060000.9", "a/keep", ""],
+    ];
+
+    #[test]
+    fn listings() {
+        // 1796060000 is 2026/11/30 17:33:20 in UTC.
+        let expected = listed(&LISTED.replace("17:52:48", "17:33:20")).expect("listed");
+        let all = found(&found_output("/t/x", &FOUND, "0"));
+        assert_eq!(all.get("/t/x"), Some(&Some(expected.clone())));
+        // A file's time, size, or mode, or a link's target, makes a
+        // difference, directories' and links' times don't.
+        let differs = |i: usize, field: usize, value: &str| {
+            let mut entries = FOUND;
+            entries[i][field] = value;
+            found(&found_output("/t/x", &entries, "0"))["/t/x"] != Some(expected.clone())
+        };
+        assert!(differs(3, 2, "1796060001.0"));
+        assert!(differs(3, 1, "1235"));
+        assert!(differs(3, 0, "-rw-------"));
+        assert!(differs(1, 4, "a"));
+        assert!(differs(0, 0, "drwx------"));
+        assert!(!differs(0, 2, "1"));
+        assert!(!differs(1, 2, "1"));
+        // A missing entry, a failing find, and paths populate doesn't
+        // compare.
+        assert_ne!(
+            found(&found_output("/t/x", &FOUND[..3], "0"))["/t/x"],
+            Some(expected.clone())
+        );
+        assert_eq!(found(&found_output("/t/x", &FOUND, "1"))["/t/x"], None);
+        let mut entries = FOUND;
+        entries[3][3] = "a/new\nline";
+        assert_eq!(found(&found_output("/t/x", &entries, "0"))["/t/x"], None);
+        assert_eq!(listed("rsync: [sender] change_dir failed\n"), None);
+        assert_eq!(
+            listed("crw-r--r--          1,3 2026/11/30 17:33:20 null\n"),
+            None
+        );
+        assert_eq!(
+            listed("-rw-r--r--              1 2026/11/30 17:33:20 a\\#012b\n"),
+            None
+        );
+    }
 
     #[test]
     fn changed_paths() {

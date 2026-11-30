@@ -40,6 +40,10 @@
 - `evalSource` leaves out a source whose type is set to null, e.g. with
   the new `optionalSource`, which returns a type's settings if a condition
   holds, and else null.
+- A `file` source that rsync would find nothing to do for doesn't run rsync:
+  populate compares listings of the source and the target first, one
+  command on the target for all file sources, which saves several round
+  trips for each unchanged one.
 
 ## 1.31.1
 
