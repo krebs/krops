@@ -373,15 +373,15 @@ KVM and nixpkgs with `pkgs.testers.runNixOSTest` (23.05 or later), and use
 `<nixpkgs>` by default.
 
 ```sh
-nix-build tests                   # all tests, except the exhaustive ones
+nix-build tests                   # all tests, except exhaustive and extra
 nix-build tests -A deploy         # the test of writeDeploy
 nix-build tests -A pure           # the test of pure evaluation
 nix-build tests -A exhaustive     # all exhaustive tests
-nix-build tests -A smoke          # a few scenarios of each, in one VM
-nix-build tests -A only --argstr only 'lock-hooks-.*'  # scenarios by name
+nix-build tests -A extra.smoke    # a few scenarios of each, in one VM
+nix-build tests -A extra.only --argstr only 'lock-hooks-.*'  # by name
 ```
 
-`-A only` selects from all of populate's scenarios and krops' own, all
+`-A extra.only` selects from all of populate's scenarios and krops' own, all
 running through `pkgs.populate`.  Evaluating the tests also checks that the
 minimal example fetches the newest version in the [changelog](CHANGELOG.md),
 or, with unreleased changes, one at least as new as the newest release.
