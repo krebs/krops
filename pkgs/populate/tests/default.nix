@@ -11,7 +11,9 @@
 # target in a single VM test, for checking changes quickly; build it with
 # nix-build -A smoke.  nix-build -A only --argstr only REGEX runs the
 # scenarios whose names match the regular expression REGEX in a single VM
-# test, e.g. --argstr only 'lock-hooks-.*'.
+# test, e.g. --argstr only 'lock-hooks-.*'.  nix-build -A bench times
+# populate with 100 sources, locally and with 30 ms of delay to the target;
+# the log shows how long each run takes.
 { pkgs ? import <nixpkgs> {}, only ? null }:
 
 let
@@ -82,13 +84,14 @@ let
   };
 
   # VM tests of those of the groups of scenarios that are, or aren't,
-  # exhaustive, named after the groups with prefix in front.
+  # exhaustive, named after the groups with prefix in front.  Not bench,
+  # whose delay would slow the scenarios after it.
   testsOf = exhaustive: prefix: lib.mapAttrs
     (name: scenarios: vm (prefix + name) scenarios pkgs.rsync)
     (lib.filterAttrs (_: scenarios: scenarios != [])
       (builtins.mapAttrs
         (_: builtins.filter (scenario: scenario.exhaustive == exhaustive))
-        scenarios));
+        (removeAttrs scenarios [ "bench" ])));
 
   allScenarios = lib.concatLists (builtins.attrValues scenarios);
 
@@ -144,6 +147,7 @@ assert checkSourceTypes;
   // {
     smoke.smoke = vm "smoke" (named "smoke test" (import ./smoke.nix)) pkgs.rsync;
     only.only = vm "only" onlyScenarios pkgs.rsync;
+    bench.bench = vm "bench" scenarios.bench pkgs.rsync;
   }
   # An attribute set without recurseForDerivations, so nix-build doesn't
   # build them.
