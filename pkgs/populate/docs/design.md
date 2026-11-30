@@ -125,8 +125,8 @@ paths with control characters, devices, or a source that needs
 ## Development
 
 - `cargo test` in this directory runs the program's unit tests.
-- `nix-build tests -A smoke` runs the smoke test, a few scenarios covering
-  each source type and each kind of target.
+- `nix-build tests -A extra.smoke` runs the smoke test, a few scenarios
+  covering each source type and each kind of target.
 - `nix-build tests` runs all scenarios but the exhaustive ones.
 - krops' tests run populate's scenarios that expect refusals, and those of
   the smoke test, through krops' `pkgs.populate`, with `tests/builder.nix`.

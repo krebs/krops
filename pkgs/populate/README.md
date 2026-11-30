@@ -758,13 +758,14 @@ nixpkgs has.  The tests require KVM and nixpkgs with
 default.
 
 ```sh
-nix-build tests                   # all tests, except the exhaustive ones
+nix-build tests                   # all tests, except exhaustive and extra
 nix-build tests -A flake          # the test for one source type
 nix-build tests -A exhaustive     # all exhaustive tests
 nix-build tests -A exhaustive.git # the remaining combinations of one test
 nix-build tests -A rsync-3-5-0    # the scenarios depending on rsync's version
-nix-build tests -A smoke          # a few scenarios of each kind, in one VM
-nix-build tests -A only --argstr only 'lock-hooks-.*'  # scenarios by name
+nix-build tests -A extra.smoke    # a few scenarios of each kind, in one VM
+nix-build tests -A extra.only --argstr only 'lock-hooks-.*'  # by name
+nix-build tests -A extra.bench    # timing populate with 100 sources
 cargo test                        # the unit tests, without VMs
 ```
 
