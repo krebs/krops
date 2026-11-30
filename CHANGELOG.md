@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 2.0.0
 
 - Populate is a program of its own, written in Rust, in `pkgs/populate`,
   with a command line, a Nix library, a README, and tests of its own.  The
