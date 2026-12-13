@@ -129,10 +129,10 @@ remove_others() {
 /// check SENTINEL NAME DIR FORCE [COMMAND ATTR]...: fails unless the
 /// sentinel exists, creating it and the target directory DIR first if FORCE
 /// isn't empty.  A sentinel file becomes a directory, which populate keeps
-/// its state in.  NAME is the sentinel's name in messages.  If any COMMAND
-/// isn't there, it warns, gets the packages with the attribute names ATTR
-/// of those from <nixpkgs> with nix-build, and prints path and where their
-/// commands are, like PATH.
+/// its state in, private to its owner, see LOCK.  NAME is the sentinel's
+/// name in messages.  If any COMMAND isn't there, it warns, gets the
+/// packages with the attribute names ATTR of those from <nixpkgs> with
+/// nix-build, and prints path and where their commands are, like PATH.
 pub const CHECK: &str = r#"
 sentinel=$1 name=$2 dir=$3 force=$4
 shift 4
@@ -172,7 +172,7 @@ fi
 if test -n "$force"; then
   mkdir -vp "$dir" >&2
   if ! test -e "$sentinel"; then
-    mkdir "$sentinel"
+    (umask 077 && mkdir "$sentinel")
   fi
 fi
 if ! test -e "$sentinel"; then
@@ -181,7 +181,7 @@ if ! test -e "$sentinel"; then
 fi
 if ! test -d "$sentinel"; then
   rm "$sentinel"
-  mkdir "$sentinel"
+  (umask 077 && mkdir "$sentinel")
 fi
 "#;
 
@@ -193,7 +193,9 @@ fi
 /// of the target directory can wait for by taking a shared lock.  NAME is
 /// the sentinel's name in messages.  Writing to a symlink in place of the
 /// lock or the journal would write to what it points to, so it refuses
-/// those.
+/// those.  Other users must not take the lock, which would make every run
+/// wait for them, or read the run records, so the sentinel and the lock
+/// are private to their owner.
 pub const LOCK: &str = r#"
 sentinel=$1 name=$2 entry=$3
 for file in lock journal; do
@@ -203,9 +205,31 @@ for file in lock journal; do
     exit 1
   fi
 done
-exec 9>>"$sentinel"/lock
-if ! flock -n 9; then
-  >&2 printf 'waiting for the lock on %s/lock...\n' "$name"
+# A sentinel other users can access, like populate 2.0.0 created it, gets
+# restricted, so they can't open the lock anymore.
+public=$(find "$sentinel" -prune -perm /077)
+if test -n "$public"; then
+  chmod go= "$sentinel"
+fi
+umask 077
+# A run waiting for a lock that another run replaces gets it once that run
+# ends, and then takes the new one instead.
+while :; do
+  exec 9>>"$sentinel"/lock
+  if ! flock -n 9; then
+    >&2 printf 'waiting for the lock on %s/lock...\n' "$name"
+    flock 9
+  fi
+  test "$sentinel"/lock -ef /dev/fd/9 && break
+done
+# A lock that isn't private gets replaced, now that this run holds it,
+# since processes of other users may have opened it while they could, and
+# still have it open.
+public=$(find "$sentinel"/lock -prune -perm /077)
+if test -n "$public"; then
+  exec 8>&9
+  rm "$sentinel"/lock
+  exec 9>>"$sentinel"/lock
   flock 9
 fi
 if test -f "$sentinel"/journal; then

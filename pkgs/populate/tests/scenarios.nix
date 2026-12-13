@@ -937,6 +937,77 @@ in
         }
       ];
     })
+    # The sentinel and the lock are private to their owner, so other users
+    # can't take the lock.  A sentinel that other users can access, like
+    # populate 2.0.0 created it, here with the setgid bit, which chmod keeps,
+    # gets restricted, and its lock replaced, once the run holds it, so it
+    # waits for a shared lock another user took on the old one, but they
+    # can't take one anymore.  A private lock doesn't get replaced, and a
+    # lock that isn't private does, also in a private sentinel.
+    (s "lock-private" (let
+      inode = ''$(stat -c %i "$T"/.populate/lock)'';
+      private = ''
+        test -z "$(find "$T"/.populate -prune -perm /077)" ||
+            fail "the sentinel isn't private"
+        expect_eq lock-mode "$(stat -c %a "$T"/.populate/lock)" 600
+      '';
+    in {
+      phases = [
+        {
+          sources.x.file = "/fixtures/alt";
+          check = private;
+          mutate = ''
+            chmod 2755 "$T"/.populate
+            chmod 644 "$T"/.populate/lock
+            echo "${inode}" > "$T".inode
+            setsid setpriv --reuid=nobody --regid=nogroup --clear-groups \
+                flock --shared "$T"/.populate/lock sleep 5 \
+                </dev/null >/dev/null 2>&1 &
+            sleep 1
+            if flock --nonblock "$T"/.populate/lock true; then
+              fail "nobody doesn't hold the lock"
+            fi
+          '';
+        }
+        {
+          sources.x.file = "/fixtures/alt";
+          output = [ "waiting for the lock on" ];
+          check = private + ''
+            test -n "$(find "$T"/.populate -prune -perm -2000)" ||
+                fail "the sentinel lost its setgid bit"
+            test "${inode}" != "$(cat "$T".inode)" || fail "the lock stayed"
+            if setpriv --reuid=nobody --regid=nogroup --clear-groups \
+                flock --nonblock --shared "$T"/.populate/lock true 2>/dev/null
+            then
+              fail "nobody can take the lock"
+            fi
+          '';
+          mutate = ''
+            echo "${inode}" > "$T".inode
+            setsid flock --shared "$T"/.populate/lock sleep 5 \
+                </dev/null >/dev/null 2>&1 &
+            sleep 1
+          '';
+        }
+        {
+          sources.x.file = "/fixtures/alt";
+          output = [ "waiting for the lock on" ];
+          check = private + ''
+            expect_eq lock "${inode}" "$(cat "$T".inode)"
+          '';
+          mutate = ''
+            chmod 644 "$T"/.populate/lock
+          '';
+        }
+        {
+          sources.x.file = "/fixtures/alt";
+          unexpected = [ "waiting for the lock on" ];
+          check = private + ''
+            test "${inode}" != "$(cat "$T".inode)" || fail "the lock stayed"
+          '';
+        }
+      ];
+    }))
     # The command holding the lock ending, here when a pipe source kills
     # it, or what runs it on the deploying machine, fails the run before the
     # next command on the target, without a record.  On a remote target,
