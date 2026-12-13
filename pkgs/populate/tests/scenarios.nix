@@ -1668,6 +1668,31 @@ in
         '';
       }];
     })
+    # A TMPDIR that rsync's -e and ssh's ControlPath would split at a
+    # space, or take quotes out of, works: the ssh scripts and the socket
+    # go to a plain directory of their own.  rsync doesn't run /tmp/a
+    # instead of the ssh script, which another user may have put there,
+    # also with a TMPDIR too long for the socket, which 2.0.0 puts the
+    # socket elsewhere for, but not the script.
+    (s "tmpdir-not-plain" (let
+      long = "/tmp/a b${lib.concatStrings (lib.genList (_: "0") 100)}";
+    in {
+      prepareDeployer = ''
+        rm -fR "/tmp/a b" "${long}" '/tmp/"a"b' /tmp/ab /tmp/a /tmp/a-ran
+        mkdir "/tmp/a b" "${long}" '/tmp/"a"b'
+        printf '#!/bin/sh\ntouch /tmp/a-ran\nexit 1\n' > /tmp/a
+        chmod +x /tmp/a
+      '';
+      phases = map
+        (tmpdir: {
+          sources.x.file = "/fixtures/alt";
+          env = "TMPDIR='${tmpdir}'";
+          checkDeployer = ''
+            test ! -e /tmp/a-ran || fail "rsync ran /tmp/a"
+          '';
+        })
+        [ "/tmp/a b" long "/tmp/\"a\"b" ];
+    }))
     # An input of an input drawn from a source that draws inputs itself
     # gets drawn from another source.
     (modes "override" ({ draw, flake, ... }: {
