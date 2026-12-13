@@ -87,8 +87,29 @@ in
           ${false}
         fi
       '';
+      # The command's exit status, not nom's, which would be the
+      # pipeline's, comes back through file descriptor 3, since /bin/sh may
+      # lack pipefail.  The command runs in a subshell of its own, not in a
+      # condition, which would turn off set -e for all of it, with set -e if
+      # it's on here, which a command substitution in bash turns off, and
+      # without file descriptor 3.  Its status gets passed on after it ends,
+      # so an EXIT trap the command sets doesn't replace that.  nom's output
+      # goes where it went before, file descriptor 4.
       optimistic = /* sh */ ''
-        (${command}) 2>&1 | nom
+        exec 4>&1
+        krops_flags=$-
+        krops_status=$(
+          { (
+              set +e
+              (
+                case $krops_flags in *e*) set -e ;; esac
+                ${command}
+              ) 3>&-
+              echo "$?" >&3
+            ) 2>&1 4>&- | if nom >&4 4>&-; then :; fi; } 3>&1
+        )
+        exec 4>&-
+        (exit "''${krops_status:-1}")
       '';
       pessimistic = /* sh */ ''
         NIX_PATH=${lib.escapeShellArg target.path} \

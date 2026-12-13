@@ -37,8 +37,16 @@ let
       pkgs.git
       rsync
       (pkgs.writeScriptBin "nixos-rebuild" (builtins.readFile ./nixos-rebuild.sh))
+      (pkgs.writeScriptBin "nom" ''
+        #! /bin/sh
+        touch /tmp/nom-ran
+        sed 's/^/nom: /'
+      '')
     ];
-    # The stand-in replaces nixos-rebuild.
+    # The stand-in replaces nixos-rebuild.  The one for nix-output-monitor
+    # passes its input on, prefixed, records that it ran, and succeeds.
+    # writeDeploy uses it only if asked, since the scenarios set
+    # useNixOutputMonitor to false otherwise.
     system.disableInstallerTools = true;
     # Only warnings and errors on the console, which ends up in the log.
     services.journald.extraConfig = lib.mkAfter "MaxLevelConsole=warning";
