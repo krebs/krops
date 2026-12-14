@@ -9,6 +9,10 @@
   replaced once a run holds it, which waits for other users' shared locks
   on the old one.  Consumers of the target directory taking a shared lock
   have to run as populate's user on the target, or as root.
+- The README's consumer of the target directory checks, after taking the
+  shared lock, that it holds `.populate/lock`, and takes it again if not,
+  since a consumer that opened the lock before a run replaced it got the
+  old one, which the next run doesn't wait for.
 
 ## 2.0.0
 

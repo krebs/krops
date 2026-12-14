@@ -224,7 +224,8 @@ while :; do
 done
 # A lock that isn't private gets replaced, now that this run holds it,
 # since processes of other users may have opened it while they could, and
-# still have it open.
+# still have it open.  Consumers that get the old lock take the new one
+# the same way, see the README.
 public=$(find "$sentinel"/lock -prune -perm /077)
 if test -n "$public"; then
   exec 8>&9

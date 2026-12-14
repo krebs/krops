@@ -1008,6 +1008,60 @@ in
         }
       ];
     }))
+    # A consumer that opened the lock before a run replaced it, here
+    # because it wasn't private, gets the old one once that run ends.  Like
+    # the README's, it then takes the new one, so the next run waits for it.
+    (s "lock-consumer-replaced" {
+      phases = [
+        {
+          sources.x.file = "/fixtures/alt";
+          mutate = ''
+            chmod 644 "$T"/.populate/lock
+            rm -f "$T".opened "$T".consuming
+            lock=$T/.populate/lock opened=$T.opened consuming=$T.consuming \
+            setsid sh -c '
+              first=1
+              while :; do
+                exec 9<"$lock" || exit
+                # The first time, it waits until a run replaced the lock.
+                if test -n "$first"; then
+                  first=
+                  touch "$opened"
+                  for i in $(seq 600); do
+                    test "$lock" -ef /dev/fd/9 || break
+                    sleep 0.1
+                  done
+                fi
+                flock --shared 9 || exit
+                test "$lock" -ef /dev/fd/9 && break
+              done
+              touch "$consuming"
+              sleep 5
+            ' </dev/null >/dev/null 2>&1 &
+            for i in $(seq 100); do
+              test -e "$T".opened && break
+              sleep 0.1
+            done
+            test -e "$T".opened || fail "the consumer didn't open the lock"
+          '';
+        }
+        {
+          sources.x.file = "/fixtures/alt";
+          unexpected = [ "waiting for the lock on" ];
+          mutate = ''
+            for i in $(seq 100); do
+              test -e "$T".consuming && break
+              sleep 0.1
+            done
+            test -e "$T".consuming || fail "the consumer has no lock"
+          '';
+        }
+        {
+          sources.x.file = "/fixtures/alt";
+          output = [ "waiting for the lock on" ];
+        }
+      ];
+    })
     # The command holding the lock ending, here when a pipe source kills
     # it, or what runs it on the deploying machine, fails the run before the
     # next command on the target, without a record.  On a remote target,

@@ -253,11 +253,25 @@ building what got deployed, can take a shared lock while it uses what's
 there, which populate waits for, saying so, so it never sees a half
 delivered target directory.  The consumer runs as the user populate runs
 as on the target, or as root, since only they can open the lock, so other
-users can't make populate wait:
+users can't make populate wait.
+
+A run replaces a lock that isn't private, like populate 2.0.0 created it,
+so a consumer that opened the lock before may get the old one, which no
+later run takes.  So after getting the lock, a consumer checks that
+`.populate/lock` is still the file it holds, and takes it again if not:
 
 ```sh
-flock --shared /var/src/.populate/lock cp -R /var/src/some-source /build
+lock=/var/src/.populate/lock
+while :; do
+  exec 9<"$lock" || exit
+  flock --shared 9 || exit
+  test "$lock" -ef /dev/fd/9 && break
+done
+cp -R /var/src/some-source /build
+exec 9<&-
 ```
+
+It opens the lock only for reading, so it never creates it.
 
 After delivering all sources, populate replaces `.populate/run.json` with
 the record of the run, which a systemd path unit can watch, e.g.:
