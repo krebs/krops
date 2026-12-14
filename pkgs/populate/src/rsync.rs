@@ -184,7 +184,7 @@ pub fn transfer_prepared(
         None if context.target.sudo => command.arg("--rsync-path=sudo rsync"),
         None => &mut command,
     };
-    command.arg("-e").arg(&context.ssh).arg("--protect-args");
+    command.arg("-e").arg(context.rsh()).arg("--protect-args");
     if insecure_links {
         command.arg("--insecure-links");
     }

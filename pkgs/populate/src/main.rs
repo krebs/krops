@@ -23,6 +23,9 @@ use std::process::ExitCode;
 const USAGE: u8 = 2;
 
 fn main() -> ExitCode {
+    if let Some(status) = run::as_ssh() {
+        return status;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let options = match cli::parse(&args) {
         Ok(cli::Command::Help(usage)) => {

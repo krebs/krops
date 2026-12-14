@@ -7,13 +7,23 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 
 /// The shell running shell code, on the deploying machine and on the
 /// target, by its path, so neither needs a shell in PATH.
 pub const SH: &str = "/bin/sh";
+
+/// The environment variable naming the ssh script that populate runs when
+/// it runs as ssh, see as_ssh.
+pub const SSH_SCRIPT: &str = "POPULATE_SSH_SCRIPT";
+
+/// The environment variable holding the PATH that populate got, which the
+/// ssh script runs with when populate runs as ssh, see as_ssh.  Unset if
+/// populate got none.
+pub const SSH_PATH: &str = "POPULATE_SSH_PATH";
 
 /// Why populate stops before delivering everything.
 #[derive(Debug)]
@@ -107,11 +117,13 @@ pub struct Context {
     socket_dir: PathBuf,
     /// The ssh command, with the options for the target and for sharing a
     /// master connection, as a script in tmpdir, or in socket_dir, see
-    /// script_dir, for rsync's -e as well.
-    pub ssh: PathBuf,
-    /// The ssh command for Nix's ssh:// store.  Without the control socket,
-    /// because Nix waits for its LocalCommand, which may not run over a
-    /// multiplexed connection.
+    /// script_dir, for rsync's -e as well, see rsh.  Populate runs the
+    /// scripts with sh, since they may be on a file system mounted noexec,
+    /// like /tmp on some systems, see ssh_command.
+    ssh: PathBuf,
+    /// The ssh command for Nix's ssh:// store, see as_ssh.  Without the
+    /// control socket, because Nix waits for its LocalCommand, which may
+    /// not run over a multiplexed connection.
     pub ssh_nix: PathBuf,
     /// What nix flake metadata prints for flakes, by reference, so it's
     /// obtained only once, even if several sources use the same flake.
@@ -170,7 +182,8 @@ impl Context {
     }
 
     /// Writes a script running ssh with options.  ssh is the one in PATH
-    /// now, so the script can be ssh in PATH itself, as for nix copy.
+    /// now, so the script can stand in for ssh in PATH, as for nix copy,
+    /// see as_ssh.
     fn write_ssh(&self, path: &Path, options: &[String]) -> Result<()> {
         let ssh = which("ssh").unwrap_or_else(|| PathBuf::from("ssh"));
         let mut script = format!("#!{SH}\nexec {}", quote(&ssh.to_string_lossy()));
@@ -185,6 +198,23 @@ impl Context {
             fs::set_permissions(path, fs::Permissions::from_mode(0o700))
         };
         write().map_err(|e| Failure::Message(format!("error: can't write {}: {e}", path.display())))
+    }
+
+    /// The ssh script run with sh, which, unlike running the script itself,
+    /// works on a file system mounted noexec.
+    pub fn ssh_command(&self) -> Command {
+        let mut command = Command::new(SH);
+        command.arg(&self.ssh);
+        command
+    }
+
+    /// The ssh script run with sh, as a command for rsync's -e, which
+    /// splits it at spaces.  The script's path is plain, see script_dir.
+    pub fn rsh(&self) -> std::ffi::OsString {
+        let mut rsh = std::ffi::OsString::from(SH);
+        rsh.push(" ");
+        rsh.push(&self.ssh);
+        rsh
     }
 
     fn ssh_options(&self, shared: bool) -> Vec<String> {
@@ -290,7 +320,7 @@ impl Context {
                 "sh".to_string(),
             ];
             words.extend(args.iter().map(|arg| quote(arg)));
-            let mut command = Command::new(&self.ssh);
+            let mut command = self.ssh_command();
             command.arg(&self.target.host).arg(words.join(" "));
             Ok(command)
         }
@@ -460,14 +490,16 @@ impl Context {
     pub fn clean_up(&self) {
         self.unlock();
         if !self.local {
-            let check = Command::new(&self.ssh)
+            let check = self
+                .ssh_command()
                 .args(["-q", "-O", "check", &self.target.host])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
             if matches!(check, Ok(status) if status.success()) {
-                let _ = Command::new(&self.ssh)
+                let _ = self
+                    .ssh_command()
                     .args(["-q", "-O", "stop", &self.target.host])
                     .stdin(Stdio::null())
                     .status();
@@ -591,6 +623,33 @@ fn control_path(dir: &Path) -> String {
         "ControlPath={}/{SOCKET}",
         dir.to_string_lossy().replace('%', "%%")
     )
+}
+
+/// Runs the ssh script that SSH_SCRIPT names with sh, with populate's
+/// arguments, if populate runs as ssh, through a link named ssh to it, and
+/// SSH_SCRIPT is set.  Returns the exit status if that fails, and None if
+/// populate doesn't run as ssh.  nix copy runs ssh from PATH, which then
+/// has such a link first, see flake_input::copy.  Unlike a link to the
+/// script, this works if the script is on a file system mounted noexec.
+/// The script runs with the PATH that SSH_PATH holds, without the link, so
+/// a ProxyCommand running ssh from PATH runs ssh, not populate.
+pub fn as_ssh() -> Option<ExitCode> {
+    let mut args = std::env::args_os();
+    let name = args.next()?;
+    if Path::new(&name).file_name()? != "ssh" {
+        return None;
+    }
+    let script = std::env::var_os(SSH_SCRIPT)?;
+    let mut command = Command::new(SH);
+    command.arg(script).args(args).env_remove(SSH_SCRIPT);
+    match std::env::var_os(SSH_PATH) {
+        Some(path) => command.env("PATH", path).env_remove(SSH_PATH),
+        None => command.env_remove("PATH"),
+    };
+    let e = command.exec();
+    eprintln!("populate: can't run {SH}: {e}");
+    // ssh's exit status for its own errors.
+    Some(ExitCode::from(255))
 }
 
 /// The program named name in PATH.

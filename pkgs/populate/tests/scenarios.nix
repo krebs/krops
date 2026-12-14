@@ -1693,6 +1693,67 @@ in
         })
         [ "/tmp/a b" long "/tmp/\"a\"b" ];
     }))
+    # A TMPDIR on a file system mounted noexec, like /tmp on some systems,
+    # works: populate runs its ssh scripts with sh, for rsync, and as the
+    # ssh nix copy runs, which copies an input the deploying machine made,
+    # so the target lacks it.
+    (s "tmpdir-noexec" {
+      prepareDeployer = ''
+        mkdir -p /tmp/noexec
+        mountpoint -q /tmp/noexec || mount -t tmpfs -o noexec tmpfs /tmp/noexec
+        rm -fR /tmp/noexec-src /tmp/noexec-dep
+        mkdir /tmp/noexec-src /tmp/noexec-dep
+        echo '{ outputs = _: { greeting = "noexec"; }; }' > /tmp/noexec-dep/flake.nix
+        echo '{ inputs.dep.url = "path:/tmp/noexec-dep"; outputs = _: {}; }' \
+          > /tmp/noexec-src/flake.nix
+        (cd /tmp/noexec-src && HOME=/root nix --extra-experimental-features \
+          'nix-command flakes' flake lock)
+      '';
+      phases = twice ({
+        sources = {
+          y.file = "/fixtures/alt";
+        } // optionalAttrs copying {
+          x.flake-input = { url = "/tmp/noexec-src"; name = "dep"; inherit fetchOnTarget; };
+        };
+        env = "TMPDIR=/tmp/noexec";
+      } // optionalAttrs copying {
+        check = checkFlake { attr = "greeting"; expected = "noexec"; };
+      });
+    })
+    # A ProxyCommand running ssh from PATH works, also for nix copy, whose
+    # PATH has populate first as ssh, see tmpdir-noexec: the ssh script
+    # for Nix's ssh:// store runs with the PATH populate got.
+    (s "proxycommand" {
+      prepareDeployer = ''
+        rm -fR /tmp/proxycommand-src /tmp/proxycommand-dep /tmp/proxied
+        mkdir /tmp/proxycommand-src /tmp/proxycommand-dep
+        echo '{ outputs = _: { greeting = "proxied"; }; }' \
+          > /tmp/proxycommand-dep/flake.nix
+        echo '{ inputs.dep.url = "path:/tmp/proxycommand-dep"; outputs = _: {}; }' \
+          > /tmp/proxycommand-src/flake.nix
+        (cd /tmp/proxycommand-src && HOME=/root nix --extra-experimental-features \
+          'nix-command flakes' flake lock)
+        cat > /root/.ssh/config <<'EOF'
+        Match host target exec "test -n \"$KROPS_TEST_PROXY\""
+          ProxyCommand sh -c 'touch /tmp/proxied && exec ssh -o ProxyCommand=none -W %h:%p root@target'
+        EOF
+      '';
+      phases = twice ({
+        sources = {
+          y.file = "/fixtures/alt";
+        } // optionalAttrs copying {
+          x.flake-input = { url = "/tmp/proxycommand-src"; name = "dep"; inherit fetchOnTarget; };
+        };
+        env = "KROPS_TEST_PROXY=1";
+        checkDeployer = optionalString (targetKind != "local") ''
+          test -e /tmp/proxied || fail "the ProxyCommand doesn't run"
+        '' + ''
+          rm -f /tmp/proxied
+        '';
+      } // optionalAttrs copying {
+        check = checkFlake { attr = "greeting"; expected = "proxied"; };
+      });
+    })
     # An input of an input drawn from a source that draws inputs itself
     # gets drawn from another source.
     (modes "override" ({ draw, flake, ... }: {

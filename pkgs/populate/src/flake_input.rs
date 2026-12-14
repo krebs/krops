@@ -515,9 +515,9 @@ fn nix_config() -> String {
 }
 
 /// Copies the store paths the target lacks to the target with nix copy,
-/// which runs ssh from PATH, so that's the ssh for Nix's ssh:// store
-/// there.  It connects anew, which the shared connection spares if the
-/// target has all of them.
+/// which runs ssh from PATH, so that's populate itself, running the ssh
+/// script for Nix's ssh:// store, see run::as_ssh.  It connects anew,
+/// which the shared connection spares if the target has all of them.
 fn copy(context: &Context, workdir: &Path, paths: &[String]) -> Result<()> {
     let args: Vec<&str> = paths.iter().map(String::as_str).collect();
     let invalid = context.output("nix-store --check-validity --print-invalid \"$@\"\n", &args)?;
@@ -528,23 +528,30 @@ fn copy(context: &Context, workdir: &Path, paths: &[String]) -> Result<()> {
     let bin = workdir.join("bin");
     let link = bin.join("ssh");
     let prepare = || -> std::io::Result<()> {
+        let populate = std::env::current_exe()?;
         fs::create_dir_all(&bin)?;
         if fs::symlink_metadata(&link).is_ok() {
             fs::remove_file(&link)?;
         }
-        std::os::unix::fs::symlink(&context.ssh_nix, &link)
+        std::os::unix::fs::symlink(populate, &link)
     };
     prepare()
         .map_err(|e| Failure::Message(format!("error: can't prepare {}: {e}", bin.display())))?;
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let path =
-        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&path)))
-            .map_err(|e| Failure::Message(format!("error: can't extend PATH: {e}")))?;
+    let original = std::env::var_os("PATH");
+    let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(
+        original.as_deref().unwrap_or_default(),
+    )))
+    .map_err(|e| Failure::Message(format!("error: can't extend PATH: {e}")))?;
     let mut command = nix(&["copy", "--to", &format!("ssh://{}", context.target.host)]);
     command
         .args(missing)
         .env("PATH", path)
+        .env(run::SSH_SCRIPT, &context.ssh_nix)
         .stdout(run::stderr());
+    match original {
+        Some(original) => command.env(run::SSH_PATH, original),
+        None => command.env_remove(run::SSH_PATH),
+    };
     run::status(&mut command)
 }
 
