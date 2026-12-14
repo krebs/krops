@@ -7,6 +7,9 @@
   depends on its commit, if no tracked file differs from it, instead of a
   hash of all of the work tree, `.git` included, which populate read on
   every run.  Such copies get made again once.
+- `writeDeploy` with nix-output-monitor (`useNixOutputMonitor`) fails if
+  `nixos-rebuild` does, with its exit status, instead of succeeding with
+  nom's.
 
 ## 1.31.1
 
