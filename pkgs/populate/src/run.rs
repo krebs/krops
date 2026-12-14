@@ -5,6 +5,7 @@ use crate::spec::Target;
 use std::fmt;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -105,7 +106,8 @@ pub struct Context {
     /// tmpdir, or one of its own.
     socket_dir: PathBuf,
     /// The ssh command, with the options for the target and for sharing a
-    /// master connection, as a script in tmpdir, for rsync's -e as well.
+    /// master connection, as a script in tmpdir, or in socket_dir, see
+    /// script_dir, for rsync's -e as well.
     pub ssh: PathBuf,
     /// The ssh command for Nix's ssh:// store.  Without the control socket,
     /// because Nix waits for its LocalCommand, which may not run over a
@@ -132,7 +134,8 @@ pub struct Context {
 }
 
 impl Context {
-    /// Creates the temporary directory, and the ssh script in it.
+    /// Creates the temporary directory, and the ssh scripts, see
+    /// script_dir.
     pub fn new(target: Target, local: bool) -> Result<Context> {
         let tmpdir = mktemp(&["-dt".as_ref(), "populate.XXXXXXXX".as_ref()], true)?;
         let socket_dir = if local {
@@ -145,8 +148,8 @@ impl Context {
         };
         // Shared with the commands populate runs.
         std::env::set_var("TMPDIR", &tmpdir);
-        let ssh = tmpdir.join("ssh");
-        let ssh_nix = tmpdir.join("ssh-nix");
+        let ssh = script_dir(&tmpdir, &socket_dir).join("ssh");
+        let ssh_nix = script_dir(&tmpdir, &socket_dir).join("ssh-nix");
         let context = Context {
             target,
             local,
@@ -522,21 +525,44 @@ fn socket_fits(dir: &Path) -> bool {
     dir.as_os_str().len() + 1 + SOCKET.len() + 17 < 104
 }
 
-/// The directory for the master connection's socket: tmpdir, if the
-/// socket's path fits there, which TMPDIR may be too long for, e.g. that of
-/// nested nix-shells.  Else a directory of its own, from mktemp, in
+/// Whether dir's path is plain: absolute, so ssh doesn't expand a ~ it
+/// starts with, and consisting only of characters that neither rsync,
+/// which splits the command of its -e at spaces and takes quotes out of it,
+/// nor ssh, which splits an option's value at whitespace, takes quotes and
+/// backslashes out of it, and expands ${...} in ControlPath, treat
+/// specially.  The ssh script goes to rsync's -e, and the socket to ssh's
+/// ControlPath, whose % control_path doubles.
+fn plain(dir: &Path) -> bool {
+    dir.is_absolute()
+        && dir
+            .as_os_str()
+            .as_bytes()
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"%+,-./:=@_~".contains(c))
+}
+
+/// Whether dir can hold the master connection's socket, see socket_fits
+/// and plain.
+fn socket_usable(dir: &Path) -> bool {
+    socket_fits(dir) && plain(dir)
+}
+
+/// The directory for the master connection's socket: tmpdir, if it's
+/// usable for it, which TMPDIR may be too long for, e.g. that of nested
+/// nix-shells, or not plain.  Else a directory of its own, from mktemp, in
 /// runtime, XDG_RUNTIME_DIR, which is meant for such sockets, if that's
-/// set, and mktemp can make one there, which the socket's path fits, and
-/// else in /tmp.  Everything else stays in tmpdir.
+/// set, and mktemp can make one there, which is usable, and else in /tmp.
+/// Everything else stays in tmpdir, except the ssh scripts, see
+/// script_dir.
 fn socket_dir(tmpdir: &Path, runtime: Option<std::ffi::OsString>) -> Result<PathBuf> {
-    if socket_fits(tmpdir) {
+    if socket_usable(tmpdir) {
         return Ok(tmpdir.to_path_buf());
     }
     if let Some(runtime) = runtime {
         let template = Path::new(&runtime).join("populate.XXXXXXXX");
         if template.is_absolute() {
             if let Ok(dir) = mktemp(&["-d".as_ref(), template.as_os_str()], false) {
-                if socket_fits(&dir) {
+                if socket_usable(&dir) {
                     return Ok(dir);
                 }
                 let _ = fs::remove_dir(&dir);
@@ -544,6 +570,18 @@ fn socket_dir(tmpdir: &Path, runtime: Option<std::ffi::OsString>) -> Result<Path
         }
     }
     mktemp(&["-d".as_ref(), "/tmp/populate.XXXXXXXX".as_ref()], true)
+}
+
+/// The directory for the ssh scripts: tmpdir, if it's plain, also if it's
+/// too long for the socket, since the directories socket_dir makes may be
+/// on a file system mounted noexec, like /tmp on some systems.  Else
+/// socket_dir, which is plain.
+fn script_dir<'a>(tmpdir: &'a Path, socket_dir: &'a Path) -> &'a Path {
+    if plain(tmpdir) {
+        tmpdir
+    } else {
+        socket_dir
+    }
 }
 
 /// The ssh option naming the master connection's socket in dir.  ssh
@@ -729,6 +767,12 @@ mod tests {
             Some(PathBuf::from(one))
         );
         assert!(!socket_fits(Path::new(nested)));
+        // The ssh scripts stay in a plain tmpdir, also if it's too long for
+        // the socket.
+        assert_eq!(
+            script_dir(Path::new(nested), Path::new("/tmp/populate.abc")),
+            Path::new(nested)
+        );
         // Else it goes to XDG_RUNTIME_DIR, here a directory of the test's
         // own, else to /tmp, also if mktemp can't make one in the former.
         let runtime = mktemp(
@@ -745,6 +789,44 @@ mod tests {
             assert_eq!(dir.parent(), Some(Path::new("/tmp")));
             fs::remove_dir(&dir).expect("remove_dir");
         }
+    }
+
+    #[test]
+    fn plain_paths() {
+        assert!(plain(Path::new("/tmp/populate.bOsBkVtJ")));
+        assert!(plain(Path::new(
+            "/var/folders/x1/_2y3z+4@5,6=7:8~/T/50%/populate.abc"
+        )));
+        for path in [
+            "tmp/populate.abc",
+            "~/populate.abc",
+            "/tmp/a b/populate.abc",
+            "/tmp/a\tb/populate.abc",
+            "/tmp/a\nb/populate.abc",
+            "/tmp/it's/populate.abc",
+            "/tmp/\"a\"/populate.abc",
+            "/tmp/a\\b/populate.abc",
+            "/tmp/${HOME}/populate.abc",
+            "/tmp/caf\u{e9}/populate.abc",
+        ] {
+            assert!(!plain(Path::new(path)), "{path:?}");
+        }
+        // A TMPDIR that isn't plain gets a socket directory in /tmp, and so
+        // does one in XDG_RUNTIME_DIR that isn't.
+        let tmpdir = mktemp(
+            &["-d".as_ref(), "/tmp/populate test.XXXXXXXX".as_ref()],
+            true,
+        )
+        .expect("mktemp");
+        for runtime in [None, Some(tmpdir.clone().into())] {
+            let dir = socket_dir(&tmpdir, runtime).expect("socket_dir");
+            assert_eq!(dir.parent(), Some(Path::new("/tmp")));
+            assert!(plain(&dir));
+            // So do the ssh scripts.
+            assert_eq!(script_dir(&tmpdir, &dir), dir.as_path());
+            fs::remove_dir(&dir).expect("remove_dir");
+        }
+        fs::remove_dir(&tmpdir).expect("remove_dir");
     }
 
     #[test]
