@@ -1,5 +1,15 @@
 # Changes
 
+## Unreleased
+
+- Populate keeps the sentinel and its lock private to their owner, so
+  other users on the target can't read the run records, or take the lock
+  and make every run wait.  A sentinel that other users can access, like
+  2.0.0 created it, gets restricted, and a lock that isn't private gets
+  replaced once a run holds it, which waits for other users' shared locks
+  on the old one.  Consumers of the target directory taking a shared lock
+  have to run as populate's user on the target, or as root.
+
 ## 2.0.0
 
 - Populate is a program of its own, written in Rust, in `pkgs/populate`,

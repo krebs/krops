@@ -239,7 +239,10 @@ everything else.  It doesn't change or remove anything outside:
 
 * Populate keeps its state in the sentinel, `.populate`, a directory, which
   a sentinel file becomes.  Populating fails if the sentinel, or a directory
-  populate needs therein, is a symlink.
+  populate needs therein, is a symlink.  The sentinel and its lock are
+  private to their owner: populate creates them so, and restricts a
+  sentinel that other users can access, and replaces a lock that isn't
+  private once it holds it, since a process of theirs may have it open.
 
 ### The run record and the lock
 
@@ -248,7 +251,9 @@ before it changes anything in the target directory until it's done.  Runs
 wait for each other, and a consumer of the target directory, e.g. a service
 building what got deployed, can take a shared lock while it uses what's
 there, which populate waits for, saying so, so it never sees a half
-delivered target directory:
+delivered target directory.  The consumer runs as the user populate runs
+as on the target, or as root, since only they can open the lock, so other
+users can't make populate wait:
 
 ```sh
 flock --shared /var/src/.populate/lock cp -R /var/src/some-source /build
