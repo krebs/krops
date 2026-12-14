@@ -93,10 +93,18 @@ let
   };
   allScenarios = populateScenarios ++ lib.concatLists (builtins.attrValues kropsScenarios);
 
-  # The stand-in for nixos-rebuild replaces it on both machines.
+  # The stand-in for nixos-rebuild replaces it on both machines, and one for
+  # nix-output-monitor, which passes its input on, prefixed, records that
+  # it ran, and succeeds, is there.  writeDeploy uses it only if asked,
+  # since it sets useNixOutputMonitor to false otherwise.
   module = { pkgs, ... }: {
     environment.systemPackages = [
       (pkgs.writeScriptBin "nixos-rebuild" (builtins.readFile ./nixos-rebuild.sh))
+      (pkgs.writeScriptBin "nom" ''
+        #! /bin/sh
+        touch /tmp/nom-ran
+        sed 's/^/nom: /'
+      '')
     ];
     system.disableInstallerTools = true;
   };

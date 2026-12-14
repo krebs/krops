@@ -104,6 +104,35 @@ in
       };
     })
 
+  # writeDeploy with nom: nixos-rebuild's output goes through nom, and the
+  # deployment fails if nixos-rebuild does, with its exit status, which
+  # nom's would replace in a pipeline.
+  ++ map (targetKind: scenario {
+    name = "deploy-${targetKind}-nom";
+    inherit targetKind;
+    prepare = ''
+      rm -f /tmp/nixos-rebuild.log /tmp/nom-ran /etc/nixos/flake.nix
+    '';
+    phases = [
+      {
+        sources.x.file = "/fixtures/alt";
+        deploy.useNixOutputMonitor = "optimistic";
+        check = ''
+          expect_eq arguments "$(sed -n 3p /tmp/nixos-rebuild.log)" switch
+          test -e /tmp/nom-ran || fail "nom didn't run"
+        '';
+      }
+      {
+        sources = {
+          x.file = "/fixtures/alt";
+          nixos-rebuild-fails.file = "/fixtures/alt";
+        };
+        deploy.useNixOutputMonitor = "optimistic";
+        expect = { fail = "nom: nixos-rebuild: failing as asked"; status = 3; };
+      }
+    ];
+  }) targetKinds
+
   # writeDeploy with allocateTTY: nixos-rebuild's output is a terminal on
   # the local target.  ssh allocates one on remote targets only if its own
   # input is a terminal, which the tests' isn't.  Whether the target is
