@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 1.31.2
 
 - Whether a copy of a `flake` or `flake-input` source drawing inputs from
   a Git work tree that Nix gets as `git+file:` needs to be made again
